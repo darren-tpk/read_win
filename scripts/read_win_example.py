@@ -1,6 +1,7 @@
 # Import dependencies
+import glob
 from obspy import UTCDateTime
-from read_win import read_win
+from read_win import read_win, read_win_paths
 
 # Read WIN data from directory
 starttime = UTCDateTime(2026, 3, 5, 5)  # UTC
@@ -23,7 +24,14 @@ stream = read_win(starttime,
                   channel_table_path,
                   verbose)
 
-# Read bad WIN data to test warning messages
+# Read WIN data from a list of files
+list_paths = glob.glob("./read_win/sample_data/win_data/260305*") # list all files matching a given pattern
+
+stream_paths = read_win_paths(list_paths,
+                              channel_table_path,
+                              fill_value=0)
+
+# Read WIN data from a corrupted file (truncated) to test warning messages
 starttime = UTCDateTime(2026, 4, 2, 2)  # UTC
 endtime = UTCDateTime(2026, 4, 2, 3)  # UTC
 
