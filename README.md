@@ -34,6 +34,11 @@ The package is installed in editable mode, allowing updates via `git pull`.
 
 
 ## Python / Python IDE Usage
+The package's two main functions are `read_win` and `read_win_paths`:
+
+- `read_win` reads WIN data between a user-defined start and end times, in a given directory.
+- `read_win_paths` reads WIN data from a list of filepaths.
+
 Please refer to `~/read_win/scripts/read_win_example.py`.
 
 
