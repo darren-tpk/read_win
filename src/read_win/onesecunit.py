@@ -21,11 +21,13 @@ class OneSecUnit(object):
     :ivar data (:class:`numpy.ndarray`): Array containing decoded waveform samples for the unit
     """
 
-    def __init__(self, unit_bytes, file_format="WIN"):
+    def __init__(self, unit_bytes, file_format="WIN", channel_list=None):
         """
         Initialize and parse a 1-second WIN/WIN32 data unit.
 
         :param unit_bytes (bytes or array): Raw bytes for a single 1-second unit
+        :param file_format (str): Type of files to read, WIN or WIN32. Default WIN
+        :param channel_list (list): Default None to read the entire file. If a list provided, only these channels will be read
         :return: None
         """
 
@@ -39,6 +41,8 @@ class OneSecUnit(object):
             self.channel_id_offset = 2  # for organization and network names
         else:
             raise ValueError(f"Unknown file format: {file_format}")
+
+        self.channel_list = channel_list
 
         # Read header data
         self._read_header(unit_bytes, file_format)
@@ -130,6 +134,11 @@ class OneSecUnit(object):
         datasize = 0.5 if datasize_code == 0 else datasize_code # If datasize is 0, then actual datasize is 0.5 byte
         sampling_rate = data_properties_bytes & 4095  # Next 1.5 bytes (i.e. 12 bits) is sampling rate in Hz. Note that 4095 = 0xFFF
 
+        # Skip channels that were not requested, without decoding them
+        if self.channel_list is not None and sensor_id not in self.channel_list:
+            self.cursor_position += h + int(np.ceil((sampling_rate - 1) * datasize))
+            return
+
         # Initialize data entry if not present
         if sensor_id not in self.data:
             self.data[sensor_id] = {"blocks": []}
@@ -178,7 +187,7 @@ class OneSecUnit(object):
             else:
                 N_samples_to_read = sampling_rate - 1  # number of data samples remaining to be read
                 N_bytes_to_read = N_samples_to_read * datasize  # number of actual bytes to be read
-                diff_udata = np.array(struct.unpack('>' + format_string[datasize_code] * N_samples_to_read, channel_bytes[8:8 + N_bytes_to_read]))  # reading all remaining data at once. Note that these are differential, unsigned integers
+                diff_udata = np.array(struct.unpack('>' + format_string[datasize_code] * N_samples_to_read, channel_bytes[h:h + N_bytes_to_read]))  # reading all remaining data at once. Note that these are differential, unsigned integers
 
             # Convert from unsigned to signed integers, still differential (i.e. difference to previous value rather than absolute value)
             diff_data = _to_signed_array(diff_udata, datasize)
