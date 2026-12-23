@@ -11,7 +11,8 @@ from obspy import Stream, Trace, UTCDateTime
 from .onesecunit import OneSecUnit
 from .utils import _safe_merge
 
-def read_win(starttime, endtime, utc_offset, file_directory, file_pattern, file_interval, fill_value, channel_table_path, verbose=True, location_code="00"):
+def read_win(starttime, endtime, utc_offset, file_directory, file_pattern, file_interval, fill_value, channel_table_path, verbose=True, location_code="00",
+             select_by_station=None, select_by_channel=None):
     """
     Read WIN format data from a directory or archive, and trim
 
@@ -25,6 +26,8 @@ def read_win(starttime, endtime, utc_offset, file_directory, file_pattern, file_
     :param channel_table_path (str): Path to channel table file
     :param verbose (bool): If `False`, all print statements will be blocked. Default is `True`.
     :param location_code (str): Location code for all traces (default "00").
+    :param select_by_station (str or list): A station or a list of stations to be selected from a WIN32 file
+    :param select_by_channel (str or list): A channel or a list of channels to be selected from a WIN32 file
     :return: :class:`~obspy.core.stream.Stream`
     """
 
@@ -66,13 +69,15 @@ def read_win(starttime, endtime, utc_offset, file_directory, file_pattern, file_
         file_paths.extend(matching_files)
 
     # Read WIN and trim according to UTC conventions
-    stream = read_win_paths(file_paths, channel_table_path, utc_offset=utc_offset, fill_value=fill_value, verbose=verbose)
+    stream = read_win_paths(file_paths, channel_table_path, utc_offset=utc_offset, fill_value=fill_value, verbose=verbose,
+                            location_code=location_code, select_by_station=select_by_station, select_by_channel=select_by_channel)
     stream = stream.trim(starttime, endtime)
 
     return stream
 
 
-def read_win_paths(file_paths, channel_table_path, utc_offset=0, fill_value=None, verbose=True, location_code="00"):
+def read_win_paths(file_paths, channel_table_path, utc_offset=0, fill_value=None, verbose=True, location_code="00",
+                   select_by_station=None, select_by_channel=None):
     """
     Read WIN filepaths(s) into an ObsPy Stream.
 
@@ -82,6 +87,8 @@ def read_win_paths(file_paths, channel_table_path, utc_offset=0, fill_value=None
     :param fill_value (float, optional): Fill value used in stream.merge() to handle gaps
     :param verbose (bool): If `False`, all print statements will be blocked. Default is `True`.
     :param location_code (str): Location code for all traces (default "00").
+    :param select_by_station (str or list): A station or a list of stations to be selected from a WIN32 file.
+    :param select_by_channel (str or list): A channel or a list of channels (first column of a channel table) to be selected from a WIN32 file.
     :return: :class:`~obspy.core.stream.Stream`
     """
 
@@ -92,6 +99,25 @@ def read_win_paths(file_paths, channel_table_path, utc_offset=0, fill_value=None
     # Load channel table
     log(f'Loading channel table...')
     channel_table = read_channel_table(channel_table_path)
+
+    # Convert the selection to a set of channel IDs (None = read everything)
+    if select_by_station is None and select_by_channel is None:
+        channel_list = None
+    else:
+        channel_list = set()
+        if select_by_station is not None:
+            station_list = [select_by_station] if isinstance(select_by_station, str) else list(select_by_station)
+            names = channel_table["station"]
+            # accept both versions of stations naming, with or without a network name
+            # for example, "N.SKRH" and "SKRH"
+            mask = names.isin(station_list) | names.str.rpartition(".")[2].isin(station_list)
+            channel_list |= set(channel_table.loc[mask, "channel_id"])
+        if select_by_channel is not None:
+            id_list = [select_by_channel] if isinstance(select_by_channel, str) else list(select_by_channel)
+            channel_list |= {c.lower() for c in id_list}
+        if not channel_list:
+            raise ValueError("No channels in the channel table match the selection")
+
 
     # Ensure file paths is a list
     if isinstance(file_paths, str):
@@ -106,7 +132,7 @@ def read_win_paths(file_paths, channel_table_path, utc_offset=0, fill_value=None
 
     # Load each file in the list one by one
     for file_path in file_paths:
-        assembled_data = _read_single_win_file(file_path, fill_value, verbose)
+        assembled_data = _read_single_win_file(file_path, fill_value, channel_list, verbose)
         for sensor_id, sensor_data in assembled_data.items():
             # Find the sensor in the channel table
             matches = channel_table[channel_table["channel_id"] == sensor_id.lower()]
@@ -181,6 +207,7 @@ def read_channel_table(channel_table_path):
                          "correction_P", "correction_S", "place"]
     channel_table = pd.read_csv(channel_table_path, sep=r"\s+", header=None, dtype={0: str}, comment='#')
     channel_table.columns = columns[:channel_table.shape[1]]
+    channel_table["channel_id"] = channel_table["channel_id"].str.lower()
 
     # Sometimes there are several sensors in the same location. 
     # Sensors sharing the same station and channel (e.g. elements of an array) need different location codes:
@@ -197,13 +224,15 @@ def read_channel_table(channel_table_path):
     return channel_table
 
 
-def _read_single_win_file(file_path, fill_value=None, verbose=True):
+def _read_single_win_file(file_path, fill_value=None, channel_list=None, verbose=True):
     """
     Read a single WIN file into an ObsPy Stream object (not merged or trimmed)
 
     :param file_path (str): Path to WIN file
     :param fill_value (float, optional): If None (default), traces with data gaps are returned as separate segments in the Stream.
         If a float is provided, gaps are filled with that value and each channel is returned as a single contiguous trace.
+    :channel_list (list, optional): If None (default), the entire file will be read and returned. 
+        If a list is provided, only demanded channels will be read.
     :param verbose (bool): If `False`, all print statements will be blocked. Default is `True`.
     :return: :class:`~obspy.core.stream.Stream`
     """
@@ -257,7 +286,7 @@ def _read_single_win_file(file_path, fill_value=None, verbose=True):
 
     # Keep reading 1 s units until the end of the file
     while read_position < len(all_bytes):
-        unit = OneSecUnit(all_bytes[read_position:], file_format)
+        unit = OneSecUnit(all_bytes[read_position:], file_format, channel_list)
 
         for sensor_id, sensor_info in unit.data.items():
             if sensor_id not in all_data:
